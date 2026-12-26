@@ -73,3 +73,38 @@ def check_user_input(question: str) -> GuardrailResult:
         return GuardrailResult(
             False,
             "This question is outside the assistant's scope (HTTP status codes, RFC 6585/7538/7725, service incident logs, and related web standards).",
+            "out_of_scope",
+        )
+    return GuardrailResult(True)
+
+
+def validate_readonly_sql(query: str, max_rows: int = MAX_SQL_ROWS) -> tuple[bool, str]:
+    """Ensure SQL is a single read-only SELECT (or WITH ... SELECT) statement."""
+    if not query or not query.strip():
+        return False, "Empty SQL query."
+    cleaned = query.strip()
+    # Allow a single trailing semicolon, block multiple statements
+    if cleaned.endswith(";"):
+        cleaned = cleaned[:-1].strip()
+    if ";" in cleaned:
+        return False, "Multiple SQL statements are not allowed."
+    # Strip SQL comments before keyword inspection
+    no_comments = re.sub(r"--.*?$", "", cleaned, flags=re.MULTILINE)
+    no_comments = re.sub(r"/\*.*?\*/", "", no_comments, flags=re.DOTALL).strip()
+    if not re.match(r"^(SELECT|WITH)\b", no_comments, re.IGNORECASE):
+        return False, "Only read-only SELECT or WITH queries are permitted."
+    match = FORBIDDEN_SQL_KEYWORDS.search(no_comments)
+    if match:
+        return False, f"Forbidden SQL keyword detected: {match.group(1).upper()}."
+    if not re.search(r"\bLIMIT\s+\d+\b", no_comments, re.IGNORECASE):
+        cleaned = f"{cleaned} LIMIT {max_rows}"
+    return True, cleaned
+
+
+def has_source_citation(answer: str, sources: list[dict]) -> bool:
+    """Quick grounding check: did we actually return sources to back the answer?"""
+    if not answer or not answer.strip():
+        return False
+    if not sources:
+        return False
+    return True
