@@ -94,6 +94,21 @@ def _build_graph(llm, docs_only: bool = False):
                     )
                 )
             )
+        if state["iteration"] >= state["max_iterations"]:
+            convo.append(
+                HumanMessage(
+                    content="Iteration limit reached. Provide your final grounded answer now without calling more tools."
+                )
+            )
+            reply = llm.invoke(convo)
+            return {
+                "messages": [reply],
+                "draft": (reply.content or "").strip(),
+                "needs_retry": False,
+                "reflection_note": "",
+                "trace": state["trace"]
+                + [{"agent": "single_agent", "action": "final_answer_budget", "observation": (reply.content or "")[:240]}],
+            }
         reply = llm_with_tools.invoke(convo)
         tool_calls = getattr(reply, "tool_calls", None) or []
         action = f"tools={[tc['name'] for tc in tool_calls]}" if tool_calls else "draft_answer"
