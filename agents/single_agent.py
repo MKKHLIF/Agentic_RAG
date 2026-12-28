@@ -136,3 +136,124 @@ def _build_graph(llm, docs_only: bool = False):
                     obs = f"exception={exc}"
                 new_trace.append({"agent": "tool", "action": f"{name}({args})", "observation": obs})
             tool_messages.append(ToolMessage(content=str(raw), tool_call_id=tc["id"]))
+        return {"messages": tool_messages, "sources": dedupe_sources(new_sources), "trace": new_trace}
+
+    def reflect_node(state: SingleAgentState):
+        # Skip LLM reflection if no iterations left or answer already admits insufficient info
+        if state["iteration"] >= state["max_iterations"]:
+            return {
+                "needs_retry": False,
+                "trace": state["trace"]
+                + [{"agent": "reflection", "action": "stop", "observation": "Max iterations reached"}],
+            }
+        # Only run a reflection check when the model drafted an answer
+        check_prompt = (
+            "Evaluate whether the draft answer completely and accurately answers the user's question "
+            "using the gathered sources.\n"
+            f"Question: {state['question']}\n"
+            f"Sources retrieved count: {len(state['sources'])}\n"
+            f"Draft answer: {state['draft'][:1000]}\n"
+            'Respond in strict JSON: {"sufficient": true|false, "feedback": "short reason or reformulated query hint"}'
+        )
+        verdict_msg = llm.invoke([HumanMessage(content=check_prompt)])
+        verdict = parse_json_object(verdict_msg.content or "")
+        sufficient = bool(verdict.get("sufficient", True))
+        feedback = str(verdict.get("feedback", "")).strip()
+        if not sufficient and state["iteration"] < state["max_iterations"]:
+            return {
+                "needs_retry": True,
+                "reflection_note": feedback or "Reformulate query and check missing sources.",
+                "iteration": state["iteration"] + 1,
+                "trace": state["trace"]
+                + [{"agent": "reflection", "action": "retry", "observation": feedback}],
+            }
+        return {
+            "needs_retry": False,
+            "trace": state["trace"]
+            + [{"agent": "reflection", "action": "approve", "observation": feedback or "Answer grounded"}],
+        }
+
+    def route_after_guard(state: SingleAgentState):
+        return END if state["blocked"] else "agent"
+
+    def route_after_agent(state: SingleAgentState):
+        last_msg = state["messages"][-1]
+        has_calls = bool(getattr(last_msg, "tool_calls", None))
+        if has_calls and state["iteration"] <= state["max_iterations"]:
+            return "tools"
+        return "reflect"
+
+    def route_after_reflect(state: SingleAgentState):
+        return "agent" if state["needs_retry"] else END
+
+    graph = StateGraph(SingleAgentState)
+    graph.add_node("guardrail_in", guardrail_in)
+    graph.add_node("agent", agent_node)
+    graph.add_node("tools", tool_node)
+    graph.add_node("reflect", reflect_node)
+
+    graph.add_edge(START, "guardrail_in")
+    graph.add_conditional_edges("guardrail_in", route_after_guard, {END: END, "agent": "agent"})
+    graph.add_conditional_edges("agent", route_after_agent, {"tools": "tools", "reflect": "reflect"})
+    graph.add_edge("tools", "agent")
+    graph.add_conditional_edges("reflect", route_after_reflect, {"agent": "agent", END: END})
+    return graph.compile(checkpointer=_MEMORY)
+
+
+def run_single_agent(
+    question: str,
+    thread_id: str = "single-default",
+    docs_only: bool = False,
+    max_iterations: int | None = None,
+) -> dict[str, Any]:
+    metrics = RunMetrics()
+    cb = MetricsCallbackHandler(metrics)
+    budget = max_iterations or get_max_iterations()
+    mode = "single_agent_docs" if docs_only else "single_agent"
+
+    try:
+        llm = get_llm(temperature=0.0)
+        app = _build_graph(llm, docs_only=docs_only)
+        initial: SingleAgentState = {
+            "messages": [HumanMessage(content=question)],
+            "question": question,
+            "draft": "",
+            "sources": [],
+            "trace": [],
+            "iteration": 0,
+            "max_iterations": budget,
+            "blocked": False,
+            "docs_only": docs_only,
+            "needs_retry": False,
+            "reflection_note": "",
+        }
+        final_state = app.invoke(
+            initial,
+            config={
+                "configurable": {"thread_id": f"{mode}:{thread_id}"},
+                "callbacks": [cb],
+                "recursion_limit": 20,
+            },
+        )
+        answer = final_state.get("draft") or ""
+        if not answer and final_state.get("messages"):
+            answer = str(final_state["messages"][-1].content).strip()
+        return {
+            "mode": mode,
+            "question": question,
+            "answer": answer,
+            "sources": dedupe_sources(final_state.get("sources", [])),
+            "trace": final_state.get("trace", []),
+            "metrics": metrics.finish(),
+            "refused": final_state.get("blocked", False),
+        }
+    except Exception as exc:
+        return {
+            "mode": mode,
+            "question": question,
+            "answer": f"Single-agent execution error: {exc}",
+            "sources": [],
+            "trace": [{"agent": "error", "action": "exception", "observation": str(exc)}],
+            "metrics": metrics.finish(),
+            "refused": True,
+        }
