@@ -58,3 +58,70 @@ for turn in st.session_state.chat:
             meta = turn["meta"]
             m = meta.get("metrics", {})
             st.caption(
+                f"Mode: `{meta['mode']}` · Latency: **{m.get('latency_s', 0)}s** · "
+                f"LLM calls: **{m.get('llm_calls', 0)}** · "
+                f"Tokens: **{m.get('total_tokens', 0)}** "
+                f"(in: {m.get('input_tokens', 0)}, out: {m.get('output_tokens', 0)})"
+            )
+            with st.expander("Sources & execution trace"):
+                sources = meta.get("sources", [])
+                if sources:
+                    st.markdown("**Sources used:**")
+                    for s in sources:
+                        if s["type"] == "doc":
+                            st.markdown(f"- 📄 **{s['title']}** (score: `{s.get('score')}`)")
+                        elif s["type"] == "sql":
+                            st.markdown(f"- 🗄️ **{s['title']}** — {s.get('row_count', 0)} row(s): `{s.get('query', '')}`")
+                        elif s["type"] == "web":
+                            st.markdown(f"- 🌐 [{s['title']}]({s.get('url', '')})")
+                else:
+                    st.markdown("_No external sources cited._")
+
+                trace = meta.get("trace", [])
+                if trace:
+                    st.markdown("**Trace:**")
+                    st.json(trace)
+
+user_prompt = st.chat_input("Ask about HTTP status codes, service incident logs, or recent web standards...")
+if "pending_prompt" in st.session_state:
+    user_prompt = st.session_state.pop("pending_prompt")
+
+if user_prompt:
+    st.session_state.chat.append({"role": "user", "content": user_prompt})
+    with st.chat_message("user"):
+        st.markdown(user_prompt)
+
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking and querying sources..."):
+            if mode.startswith("Multi-Agent"):
+                result = run_multi_agent(user_prompt, thread_id=st.session_state.thread_id)
+            elif mode.startswith("Single Agent"):
+                result = run_single_agent(user_prompt, thread_id=st.session_state.thread_id)
+            else:
+                result = run_classic_rag(user_prompt)
+
+        st.markdown(result["answer"])
+        m = result.get("metrics", {})
+        st.caption(
+            f"Mode: `{result['mode']}` · Latency: **{m.get('latency_s', 0)}s** · "
+            f"LLM calls: **{m.get('llm_calls', 0)}** · "
+            f"Tokens: **{m.get('total_tokens', 0)}** "
+            f"(in: {m.get('input_tokens', 0)}, out: {m.get('output_tokens', 0)})"
+        )
+        with st.expander("Sources & execution trace"):
+            if result.get("sources"):
+                st.markdown("**Sources used:**")
+                for s in result["sources"]:
+                    if s["type"] == "doc":
+                        st.markdown(f"- 📄 **{s['title']}** (score: `{s.get('score')}`)")
+                    elif s["type"] == "sql":
+                        st.markdown(f"- 🗄️ **{s['title']}** — {s.get('row_count', 0)} row(s): `{s.get('query', '')}`")
+                    elif s["type"] == "web":
+                        st.markdown(f"- 🌐 [{s['title']}]({s.get('url', '')})")
+            else:
+                st.markdown("_No external sources cited._")
+            if result.get("trace"):
+                st.markdown("**Trace:**")
+                st.json(result["trace"])
+
+    st.session_state.chat.append({"role": "assistant", "content": result["answer"], "meta": result})
