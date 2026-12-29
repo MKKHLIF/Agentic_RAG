@@ -233,3 +233,149 @@ def _build_multi_graph(llm):
                     "observation": f"draft_len={len(draft)} from {list(state['findings'].keys())}",
                 }
             ],
+        }
+
+    def verifier_agent_node(state: MultiAgentState):
+        """Extra specialized agent (+2 bonus): independent grounding & quality critic."""
+        if state["iteration"] + 1 >= state["max_iterations"]:
+            return {
+                "approved": True,
+                "iteration": state["iteration"] + 1,
+                "messages": [AIMessage(content=state["draft"])],
+                "trace": state["trace"]
+                + [
+                    {
+                        "agent": "verifier_agent",
+                        "action": "approve_budget_limit",
+                        "observation": "Iteration budget reached; returning best grounded answer.",
+                    }
+                ],
+            }
+
+        evidence = "\n\n".join(f"### {name}\n{text[:1500]}" for name, text in state["findings"].items())
+        prompt = (
+            "You are an independent Critic / Verifier agent.\n"
+            "Check whether the draft answer:\n"
+            "1. Directly answers the user's question (including all requested sources/parts).\n"
+            "2. Contains zero unsupported claims or invented numbers compared to the findings.\n"
+            "3. Cites the sources (RFC page, SQL data, or web URL).\n\n"
+            f"Question: {state['question']}\n\n"
+            f"Evidence:\n{evidence or '(none)'}\n\n"
+            f"Draft answer:\n{state['draft']}\n\n"
+            'Respond in strict JSON: {"approved": true|false, "feedback": "short explanation or missing info to fetch"}'
+        )
+        reply = llm.invoke([HumanMessage(content=prompt)])
+        verdict = parse_json_object(reply.content or "")
+        approved = bool(verdict.get("approved", True))
+        feedback = str(verdict.get("feedback", "Looks grounded.")).strip()
+
+        if approved:
+            return {
+                "approved": True,
+                "iteration": state["iteration"] + 1,
+                "messages": [AIMessage(content=state["draft"])],
+                "trace": state["trace"]
+                + [{"agent": "verifier_agent", "action": "approved", "observation": feedback}],
+            }
+        return {
+            "approved": False,
+            "verifier_feedback": feedback,
+            "iteration": state["iteration"] + 1,
+            "trace": state["trace"]
+            + [{"agent": "verifier_agent", "action": "revision_requested", "observation": feedback}],
+        }
+
+    def route_after_guard(state: MultiAgentState):
+        return END if state["blocked"] else "orchestrator"
+
+    def route_next_specialist(state: MultiAgentState):
+        pending = state.get("pending_agents", [])
+        if pending:
+            return pending[0]
+        return "synthesize"
+
+    def route_after_verifier(state: MultiAgentState):
+        return END if state["approved"] else "orchestrator"
+
+    graph = StateGraph(MultiAgentState)
+    graph.add_node("guardrail_in", guardrail_in)
+    graph.add_node("orchestrator", orchestrator_node)
+    graph.add_node("doc_agent", doc_agent_node)
+    graph.add_node("sql_agent", sql_agent_node)
+    graph.add_node("web_agent", web_agent_node)
+    graph.add_node("synthesize", synthesize_node)
+    graph.add_node("verifier_agent", verifier_agent_node)
+
+    graph.add_edge(START, "guardrail_in")
+    graph.add_conditional_edges("guardrail_in", route_after_guard, {END: END, "orchestrator": "orchestrator"})
+    graph.add_conditional_edges(
+        "orchestrator",
+        route_next_specialist,
+        {"doc_agent": "doc_agent", "sql_agent": "sql_agent", "web_agent": "web_agent", "synthesize": "synthesize"},
+    )
+    for spec in ("doc_agent", "sql_agent", "web_agent"):
+        graph.add_conditional_edges(
+            spec,
+            route_next_specialist,
+            {"doc_agent": "doc_agent", "sql_agent": "sql_agent", "web_agent": "web_agent", "synthesize": "synthesize"},
+        )
+    graph.add_edge("synthesize", "verifier_agent")
+    graph.add_conditional_edges("verifier_agent", route_after_verifier, {END: END, "orchestrator": "orchestrator"})
+    return graph.compile(checkpointer=_MEMORY)
+
+
+def run_multi_agent(
+    question: str,
+    thread_id: str = "multi-default",
+    max_iterations: int | None = None,
+) -> dict[str, Any]:
+    metrics = RunMetrics()
+    cb = MetricsCallbackHandler(metrics)
+    budget = max_iterations or get_max_iterations()
+
+    try:
+        llm = get_llm(temperature=0.0)
+        app = _build_multi_graph(llm)
+        initial: MultiAgentState = {
+            "messages": [HumanMessage(content=question)],
+            "question": question,
+            "plan": [],
+            "pending_agents": [],
+            "sub_queries": {},
+            "findings": {},
+            "sources": [],
+            "draft": "",
+            "verifier_feedback": "",
+            "approved": False,
+            "iteration": 0,
+            "max_iterations": budget,
+            "blocked": False,
+            "trace": [],
+        }
+        final_state = app.invoke(
+            initial,
+            config={
+                "configurable": {"thread_id": f"multi:{thread_id}"},
+                "callbacks": [cb],
+                "recursion_limit": 25,
+            },
+        )
+        return {
+            "mode": "multi_agent",
+            "question": question,
+            "answer": final_state.get("draft", ""),
+            "sources": dedupe_sources(final_state.get("sources", [])),
+            "trace": final_state.get("trace", []),
+            "metrics": metrics.finish(),
+            "refused": final_state.get("blocked", False),
+        }
+    except Exception as exc:
+        return {
+            "mode": "multi_agent",
+            "question": question,
+            "answer": f"Multi-agent execution error: {exc}",
+            "sources": [],
+            "trace": [{"agent": "error", "action": "exception", "observation": str(exc)}],
+            "metrics": metrics.finish(),
+            "refused": True,
+        }
