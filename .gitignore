@@ -6,12 +6,31 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.pytest_cache/
 
-# Large local ONNX embedding models
+# Large local ONNX embedding models (copied from mini-rag or downloaded)
 models/
 
-# OS / IDE
+# OS & IDEs
 .DS_Store
+Thumbs.db
 .idea/
 .vscode/
-.pytest_cache/
+
+# AI coding tools & local scratch
+.gemini/
+.cursor/
+.cursorrules
+.claude/
+CLAUDE.md
+GEMINI.md
+AGENTS.md
+.agents/
+.windsurf/
+.copilot/
+.aider*
+
+# Local assignment spec & draft report files
+Cahier_des_charges_Agentic_RAG.pdf
+reports/RAPPORT_AGENTIC_RAG.md
+reports/figures/benchmark_overview.png
