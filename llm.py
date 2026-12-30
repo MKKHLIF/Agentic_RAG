@@ -64,7 +64,7 @@ def get_llm_provider_info() -> dict[str, str]:
         return {"provider": "gemini", "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash")}
     if provider == "ollama":
         return {"provider": "ollama", "model": os.getenv("OLLAMA_MODEL", "qwen2.5:7b")}
-    return {"provider": "groq", "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")}
+    return {"provider": "groq", "model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")}
 
 
 def get_llm(temperature: float = 0.0):
