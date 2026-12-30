@@ -71,6 +71,9 @@ def test_sqlite_schema_and_joins():
     assert res["rows"][0]["name"] == "public-api"
     assert res["rows"][0]["total_429"] == 6650
 
+    cat_res = run_readonly_sql("SELECT category FROM status_codes WHERE code = 511")
+    assert "error" not in cat_res
+    assert cat_res["rows"][0]["category"] == "5xx"
 
 
 def test_reused_rfc_retriever():

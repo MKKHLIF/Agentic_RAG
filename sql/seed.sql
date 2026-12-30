@@ -16,7 +16,7 @@ INSERT INTO status_codes (code, reason_phrase, category, rfc_ref, retryable, des
 (451, 'Unavailable For Legal Reasons', '4xx', 'RFC 7725', 0, 'Access denied as a consequence of a legal demand.'),
 (500, 'Internal Server Error', '5xx', 'RFC 9110', 1, 'Unexpected server-side error.'),
 (503, 'Service Unavailable', '5xx', 'RFC 9110', 1, 'Server temporarily unable to handle the request.'),
-(511, 'Network Authentication Required', '4xx', 'RFC 6585', 0, 'Client needs to authenticate to gain network access (captive portals).');
+(511, 'Network Authentication Required', '5xx', 'RFC 6585', 0, 'Client needs to authenticate to gain network access (captive portals).');
 
 INSERT INTO services (service_id, name, team, environment, sla_target_pct) VALUES
 (1, 'public-api', 'Platform', 'prod', 99.90),
