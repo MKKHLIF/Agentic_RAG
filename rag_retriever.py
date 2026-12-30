@@ -76,9 +76,17 @@ def _onnx_session(model_path: Path) -> ort.InferenceSession:
 
 class MiniLMEncoder:
     def __init__(self, models_dir: Path):
-        self.tok = Tokenizer.from_file(str(models_dir / "tokenizer.json"))
-        self.tok.enable_padding(pad_id=1, pad_token="<pad>")
-        self.tok.enable_truncation(max_length=256)
+        tok = Tokenizer.from_file(str(models_dir / "tokenizer.json"))
+        if hasattr(tok, "enable_padding"):
+            tok.enable_padding(pad_id=1, pad_token="<pad>")
+            tok.enable_truncation(max_length=256)
+            self.tok = tok
+        else:
+            from tokenizers import Padding, Truncation
+
+            tok.padding = Padding(pad_id=1, pad_token="<pad>")
+            tok.truncation = Truncation(max_length=256)
+            self.tok = tok.compile()
         self.model = _onnx_session(models_dir / "model_quantized.onnx")
 
     def encode(self, texts: list[str]) -> np.ndarray:
